@@ -1,32 +1,45 @@
-create type public.app_role as enum ('staff', 'storekeeper', 'admin');   -- order matters
-create type public.account_status as enum ('pending', 'active', 'disabled');
+do $$
+begin
+  if not exists (select 1 from pg_type where typnamespace = 'public'::regnamespace and typname = 'app_role') then
+    create type public.app_role as enum ('staff', 'storekeeper', 'admin');
+  end if;
+  if not exists (select 1 from pg_type where typnamespace = 'public'::regnamespace and typname = 'account_status') then
+    create type public.account_status as enum ('pending', 'active', 'disabled');
+  end if;
+end
+$$;
 
-create table public.profiles (
-  id          uuid primary key references auth.users (id) on delete cascade,
-  email       text not null,
-  full_name   text not null default '',
-  role        public.app_role not null default 'staff',
-  status      public.account_status not null default 'pending',
-  created_at  timestamptz not null default now(),
-  approved_at timestamptz
+create table if not exists public.profiles (
+  id uuid primary key references auth.users (id) on delete cascade,
+  email text not null,
+  full_name text not null default '',
+  role public.app_role not null default 'staff',
+  status public.account_status not null default 'pending',
+  created_at timestamptz not null default now(),
+  approved_at timestamptz,
+  approved_by uuid references auth.users (id)
 );
 
+alter table public.profiles add column if not exists approved_by uuid references auth.users (id);
+alter table public.profiles drop column if exists telegram_chat_id;
 alter table public.profiles enable row level security;
 
-create function public.handle_new_user()
+create or replace function public.handle_new_user()
 returns trigger language plpgsql security definer set search_path = '' as $$
 begin
   insert into public.profiles (id, email, full_name)
-  values (new.id, new.email, coalesce(new.raw_user_meta_data ->> 'full_name', ''));
+  values (new.id, new.email, coalesce(new.raw_user_meta_data ->> 'full_name', ''))
+  on conflict (id) do nothing;
   return new;
 end;
 $$;
 
+drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute function public.handle_new_user();
+after insert on auth.users
+for each row execute function public.handle_new_user();
 
-create function public.is_active_admin()
+create or replace function public.is_active_admin()
 returns boolean language sql stable security definer set search_path = '' as $$
   select exists (
     select 1 from public.profiles
@@ -34,25 +47,31 @@ returns boolean language sql stable security definer set search_path = '' as $$
   );
 $$;
 
+drop policy if exists "read own profile" on public.profiles;
 create policy "read own profile" on public.profiles
   for select to authenticated using (id = (select auth.uid()));
+
+drop policy if exists "admins read all profiles" on public.profiles;
 create policy "admins read all profiles" on public.profiles
   for select to authenticated using (public.is_active_admin());
 
 revoke update on public.profiles from authenticated, anon;
 grant update (full_name) on public.profiles to authenticated;
+
+drop policy if exists "update own name" on public.profiles;
 create policy "update own name" on public.profiles
   for update to authenticated
-  using (id = (select auth.uid())) with check (id = (select auth.uid()));
+  using (id = (select auth.uid()))
+  with check (id = (select auth.uid()));
 
-create function public.get_my_access()
+create or replace function public.get_my_access()
 returns table (id uuid, email text, full_name text, role public.app_role, status public.account_status)
 language sql stable security invoker set search_path = '' as $$
   select id, email, full_name, role, status
   from public.profiles where id = (select auth.uid());
 $$;
 
-create function public.admin_set_access(target uuid, new_role public.app_role, new_status public.account_status)
+create or replace function public.admin_set_access(target uuid, new_role public.app_role, new_status public.account_status)
 returns void language plpgsql security definer set search_path = '' as $$
 declare
   old_status public.account_status;
@@ -63,6 +82,7 @@ begin
   if target = (select auth.uid()) and (new_role <> 'admin' or new_status <> 'active') then
     raise exception 'admins cannot demote or disable themselves';
   end if;
+
   select status into old_status from public.profiles where id = target;
   update public.profiles
      set role = new_role,
@@ -99,10 +119,14 @@ create table if not exists public.notifications (
 
 alter table public.notifications enable row level security;
 
+drop policy if exists "read own notifications" on public.notifications;
 create policy "read own notifications" on public.notifications
   for select to authenticated using (user_id = (select auth.uid()));
+
+drop policy if exists "update own notifications" on public.notifications;
 create policy "update own notifications" on public.notifications
-  for update to authenticated using (user_id = (select auth.uid()))
+  for update to authenticated
+  using (user_id = (select auth.uid()))
   with check (user_id = (select auth.uid()));
 
 revoke insert on public.notifications from anon, authenticated;
@@ -123,8 +147,8 @@ begin
   values (target, notification_type, notification_title, notification_body, notification_link);
 end;
 $$;
+
 revoke execute on function public.create_request_notification(uuid, text, text, text, text) from anon;
 grant execute on function public.create_request_notification(uuid, text, text, text, text) to authenticated;
 
 drop function if exists public.set_my_telegram_chat_id(text);
-alter table public.profiles drop column if exists telegram_chat_id;
