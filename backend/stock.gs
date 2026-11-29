@@ -1156,77 +1156,109 @@ function getMyRequests(caller) {
 }
 
 function getPendingRequests() {
-  return getRequestRows().filter(function(row) { return row.status === 'pending'; }).reverse();
+  return getRequestRows().reverse();
+}
+
+function removeRequestTelegramButtons(requestId) {
+  var rows = findRequestRows(requestId);
+  if (!rows.length) return;
+  var chatId = String(PropertiesService.getScriptProperties().getProperty('TELEGRAM_CHAT_ID') || '').trim();
+  var messageId = rows[0].telegram_message_id;
+  if (chatId && messageId) removeTelegramButtons(chatId, messageId);
 }
 
 function approveRequest(requestId, reviewer) {
-  var rows = findRequestRows(requestId);
-  if (!rows.length) return 'Error: Permohonan tidak dijumpai';
-  if (rows[0].status !== 'pending') return 'Error: Permohonan sudah diproses';
+  var lock = LockService.getDocumentLock();
+  try {
+    lock.waitLock(10000);
+  } catch (err) {
+    return 'Error: Permohonan sedang diproses oleh admin lain. Cuba sebentar lagi.';
+  }
 
-  var stockSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Stock');
-  var usageSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('MaterialUsage');
-  if (!stockSheet || !usageSheet) return 'Error: Sheet stock atau usage tidak dijumpai';
+  try {
+    var rows = findRequestRows(requestId);
+    if (!rows.length) return 'Error: Permohonan tidak dijumpai';
+    if (rows[0].status !== 'pending') return 'Error: Permohonan sudah diproses';
 
-  var stockData = stockSheet.getDataRange().getValues();
-  var planned = [];
-  var plannedByStockRow = {};
-  for (var i = 0; i < rows.length; i++) {
-    var row = rows[i];
-    var found = -1;
-    for (var r = 1; r < stockData.length; r++) {
-      var rowMaterial = String(stockData[r][0] || '').trim();
-      var info = splitMaterialLabel(rowMaterial);
-      var sameName = normalizeText(info.material || rowMaterial) === normalizeText(row.material);
-      var sameSize = !row.saiz || !String(stockData[r][5] || '').trim() || normalizeText(String(stockData[r][5] || '')) === normalizeText(row.saiz);
-      var sameSpec = !row.spesifikasi || !String(stockData[r][6] || '').trim() || normalizeText(String(stockData[r][6] || '')) === normalizeText(row.spesifikasi);
-      var sameCategory = !row.kategori || normalizeText(String(stockData[r][7] || '')) === normalizeText(row.kategori);
-      if (sameName && sameSize && sameSpec && sameCategory) { found = r; break; }
+    var stockSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Stock');
+    var usageSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('MaterialUsage');
+    if (!stockSheet || !usageSheet) return 'Error: Sheet stock atau usage tidak dijumpai';
+
+    var stockData = stockSheet.getDataRange().getValues();
+    var planned = [];
+    var plannedByStockRow = {};
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var found = -1;
+      for (var r = 1; r < stockData.length; r++) {
+        var rowMaterial = String(stockData[r][0] || '').trim();
+        var info = splitMaterialLabel(rowMaterial);
+        var sameName = normalizeText(info.material || rowMaterial) === normalizeText(row.material);
+        var sameSize = !row.saiz || !String(stockData[r][5] || '').trim() || normalizeText(String(stockData[r][5] || '')) === normalizeText(row.saiz);
+        var sameSpec = !row.spesifikasi || !String(stockData[r][6] || '').trim() || normalizeText(String(stockData[r][6] || '')) === normalizeText(row.spesifikasi);
+        var sameCategory = !row.kategori || normalizeText(String(stockData[r][7] || '')) === normalizeText(row.kategori);
+        if (sameName && sameSize && sameSpec && sameCategory) { found = r; break; }
+      }
+      if (found < 0) return 'Error: Bahan tidak dijumpai semasa kelulusan: ' + row.material;
+
+      var qty = Number(row.kuantiti) || 0;
+      var stockRow = found + 1;
+      if (!plannedByStockRow[stockRow]) plannedByStockRow[stockRow] = { stockRow: stockRow, found: found, qty: 0 };
+      plannedByStockRow[stockRow].qty += qty;
+      planned.push({ row: row, stockRow: stockRow, found: found });
     }
-    if (found < 0) return 'Error: Bahan tidak dijumpai semasa kelulusan: ' + row.material;
 
-    var qty = Number(row.kuantiti) || 0;
-    var stockRow = found + 1;
-    if (!plannedByStockRow[stockRow]) plannedByStockRow[stockRow] = { stockRow: stockRow, found: found, qty: 0 };
-    plannedByStockRow[stockRow].qty += qty;
-    planned.push({ row: row, stockRow: stockRow, found: found });
-  }
-
-  for (var key in plannedByStockRow) {
-    if (!Object.prototype.hasOwnProperty.call(plannedByStockRow, key)) continue;
-    var totalPlan = plannedByStockRow[key];
-    var baki = Number(stockData[totalPlan.found][3]) || 0;
-    if (totalPlan.qty > baki) return 'Error: Jumlah kuantiti melebihi baki stok. Baki: ' + baki;
-  }
-
-  var timestamp = new Date();
-  for (var p = 0; p < planned.length; p++) {
-    var plan = planned[p];
-    var planRow = plan.row;
-    var qtyUsed = Number(planRow.kuantiti) || 0;
-    var stokAwal = Number(stockData[plan.found][1]) || 0;
-    var used = (Number(stockData[plan.found][2]) || 0);
-
-    var priorQty = 0;
-    for (var q = 0; q < p; q++) {
-      if (planned[q].stockRow === plan.stockRow) priorQty += Number(planned[q].row.kuantiti) || 0;
+    for (var key in plannedByStockRow) {
+      if (!Object.prototype.hasOwnProperty.call(plannedByStockRow, key)) continue;
+      var totalPlan = plannedByStockRow[key];
+      var baki = Number(stockData[totalPlan.found][3]) || 0;
+      if (totalPlan.qty > baki) return 'Error: Jumlah kuantiti melebihi baki stok. Baki: ' + baki;
     }
-    used += priorQty + qtyUsed;
-    var bakiBaru = stokAwal - used;
-    stockSheet.getRange(plan.stockRow, 3).setValue(used);
-    stockSheet.getRange(plan.stockRow, 4).setValue(bakiBaru);
-    usageSheet.appendRow([timestamp, planRow.applicant_name, planRow.material, qtyUsed, planRow.unit, planRow.purpose, planRow.saiz, planRow.spesifikasi, planRow.kategori, planRow.applicant_email]);
+
+    var timestamp = new Date();
+    for (var p = 0; p < planned.length; p++) {
+      var plan = planned[p];
+      var planRow = plan.row;
+      var qtyUsed = Number(planRow.kuantiti) || 0;
+      var stokAwal = Number(stockData[plan.found][1]) || 0;
+      var used = (Number(stockData[plan.found][2]) || 0);
+
+      var priorQty = 0;
+      for (var q = 0; q < p; q++) {
+        if (planned[q].stockRow === plan.stockRow) priorQty += Number(planned[q].row.kuantiti) || 0;
+      }
+      used += priorQty + qtyUsed;
+      var bakiBaru = stokAwal - used;
+      stockSheet.getRange(plan.stockRow, 3).setValue(used);
+      stockSheet.getRange(plan.stockRow, 4).setValue(bakiBaru);
+      usageSheet.appendRow([timestamp, planRow.applicant_name, planRow.material, qtyUsed, planRow.unit, planRow.purpose, planRow.saiz, planRow.spesifikasi, planRow.kategori, planRow.applicant_email]);
+    }
+    setRequestStatus(requestId, 'approved', reviewer);
+    removeRequestTelegramButtons(requestId);
+    return 'Permohonan ' + requestId + ' berjaya diluluskan dan direkodkan.';
+  } finally {
+    lock.releaseLock();
   }
-  setRequestStatus(requestId, 'approved', reviewer);
-  return 'Permohonan ' + requestId + ' berjaya diluluskan dan direkodkan.';
 }
 
 function rejectRequest(requestId, reviewer) {
-  var rows = findRequestRows(requestId);
-  if (!rows.length) return 'Error: Permohonan tidak dijumpai';
-  if (rows[0].status !== 'pending') return 'Error: Permohonan sudah diproses';
-  setRequestStatus(requestId, 'rejected', reviewer);
-  return 'Permohonan ' + requestId + ' telah ditolak.';
+  var lock = LockService.getDocumentLock();
+  try {
+    lock.waitLock(10000);
+  } catch (err) {
+    return 'Error: Permohonan sedang diproses oleh admin lain. Cuba sebentar lagi.';
+  }
+
+  try {
+    var rows = findRequestRows(requestId);
+    if (!rows.length) return 'Error: Permohonan tidak dijumpai';
+    if (rows[0].status !== 'pending') return 'Error: Permohonan sudah diproses';
+    setRequestStatus(requestId, 'rejected', reviewer);
+    removeRequestTelegramButtons(requestId);
+    return 'Permohonan ' + requestId + ' telah ditolak.';
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function handleTelegramWebhook(e) {

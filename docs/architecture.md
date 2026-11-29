@@ -98,3 +98,5 @@ A material can have several rows in `Stock`, one per size (column F).
 
 - Material approvals use a `PermohonanBarang` sheet and keep stock/`MaterialUsage` unchanged until admin approval. The sheet is created automatically on the first request.
 - Telegram approval callbacks are accepted only for `TELEGRAM_CHAT_ID`, so buttons work for members of the configured admin group. Deploy and set the bot webhook to the Apps Script `/exec` URL.
+- Approval decisions are serialized with Apps Script document locking. Only the first admin action in `pending` state can approve or reject a request; later web or Telegram actions return that the request was already processed.
+- After an approval or rejection, the Telegram inline buttons are removed. This keeps the web and Telegram channels in sync so admins do not need to repeat the decision in both places.

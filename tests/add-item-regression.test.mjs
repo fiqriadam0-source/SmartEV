@@ -103,3 +103,24 @@ test('Add-item page uses a category dropdown instead of free-text entry', () => 
   assert.match(addItemPage, /<select[\s\S]*kategori|value=\{kategori\}[\s\S]*<option/i)
   assert.doesNotMatch(addItemPage, /type="text"[\s\S]*value=\{kategori\}/i)
 })
+
+test('Approval decisions are locked and Telegram buttons are removed after web or Telegram action', () => {
+  const backendText = fs.readFileSync(path.join(repoRoot, 'backend/stock.gs'), 'utf8')
+  assert.match(backendText, /LockService\.getDocumentLock\(\)/)
+  assert.match(backendText, /rows\[0\]\.status !== 'pending'/)
+  assert.match(backendText, /removeRequestTelegramButtons\(requestId\)/)
+})
+
+test('Admins can access all inventory and request-record pages', () => {
+  const permissions = fs.readFileSync(path.join(repoRoot, 'src/auth/permissions.js'), 'utf8')
+  assert.match(permissions, /stock:\s*['"]admin['"]/)
+  assert.match(permissions, /telegram:\s*['"]admin['"]/)
+  assert.match(permissions, /usage:\s*['"]admin['"]/)
+  assert.match(permissions, /return\s+profile\.role\s*===\s*['"]admin['\"]/)
+})
+
+test('Backend allows admin to bypass stock minimums and send alerts', () => {
+  const backendText = fs.readFileSync(path.join(repoRoot, 'backend/stock.gs'), 'utf8')
+  assert.match(backendText, /if\s*\(\s*profile\.role\s*===\s*['"]admin['"]\s*\)/)
+  assert.match(backendText, /sendTelegramAlert\s*\([\s\S]*baki\s*<=\s*minimum[\s\S]*sendTelegramAlert/i)
+})

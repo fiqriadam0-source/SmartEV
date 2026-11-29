@@ -60,15 +60,17 @@ If Telegram actions are configured, the last Telegram `chat_id` and `message_id`
 6. On approval, each requested row is checked again against current stock. If stock is enough, it reduces `Stock` and appends `MaterialUsage` with the audit account. If stock changed and is now insufficient, leave the request rejected with an error reason and do not record partial usage.
 7. On rejection, update status to `rejected` only. Do not touch stock or `MaterialUsage`.
 
+- Approval or rejection is atomic: one admin action wins, and a repeated web or Telegram action is rejected once the status changes.
+- Successful action removes Telegram inline buttons, whether the decision came from the web or Telegram.
+
 ## Telegram security
 
 Telegram callbacks do not carry the Supabase access token. Configure these Script Properties:
 
-- `TELEGRAM_ADMIN_IDS`: comma-separated Telegram numeric user IDs.
 - `TELEGRAM_CHAT_ID`: existing approval group chat ID.
 - `TELEGRAM_TOKEN`: existing bot token.
 
-Apps Script must reject callback users whose numeric ID is not in `TELEGRAM_ADMIN_IDS`. It must also verify that the callback belongs to the configured chat/group when applicable.
+Any Telegram account that can access the configured approval group and press a button may process a request. Telegram callbacks are protected by the configured chat ID; the request status check ensures that only the first action can change it.
 
 The Telegram callback channel requires the bot webhook to be set to the Apps Script `/exec` URL. It cannot use Telegram inline buttons without a webhook or a continuously polling bot service.
 
@@ -105,11 +107,10 @@ This avoids partial usage caused by stock changing during approval.
 
 ## Telegram setup
 
-1. Set `TELEGRAM_ADMIN_IDS` after collecting Telegram numeric IDs for each admin.
-2. Set `TELEGRAM_CHAT_ID` to the approval group.
-3. Deploy the Apps Script new version.
-4. Set the Telegram bot webhook with the bot token and `/exec` URL.
-5. Test one pending request and one callback before enabling the workflow.
+1. Set `TELEGRAM_CHAT_ID` to the approval group.
+2. Deploy the Apps Script new version.
+3. Set the Telegram bot webhook with the bot token and `/exec` URL.
+4. Test one pending request and one callback before enabling the workflow.
 
 ## Test checklist
 
@@ -124,3 +125,11 @@ This avoids partial usage caused by stock changing during approval.
 - [ ] Telegram callback rejects another chat and unknown callback data.
 - [ ] Insufficient stock at approval causes no partial deduction.
 - [ ] `npm run lint` and `npm run build` pass.
+
+## Shared admin status visibility
+
+All admins can see the status of all requests in the `#approvals` page. This includes requests submitted by other admins. However, only the admin who approved or rejected a request will have their name displayed in the `reviewed_by` column of the `PermohonanBarang` sheet.
+
+## All-admin approval behavior
+
+In cases where all admins must approve a request (to be defined), the request will remain in `pending` status until all configured admin IDs have approved it. Once all approvals are received, the request will be processed as approved. If any admin rejects the request, it will be marked as rejected immediately.
