@@ -100,3 +100,10 @@ A material can have several rows in `Stock`, one per size (column F).
 - Telegram approval callbacks are accepted only for `TELEGRAM_CHAT_ID`, so buttons work for members of the configured admin group. Deploy and set the bot webhook to the Apps Script `/exec` URL.
 - Approval decisions are serialized with Apps Script document locking. Only the first admin action in `pending` state can approve or reject a request; later web or Telegram actions return that the request was already processed.
 - After an approval or rejection, the Telegram inline buttons are removed. This keeps the web and Telegram channels in sync so admins do not need to repeat the decision in both places.
+
+## Notifications
+
+- The shared Telegram group receives registration alerts, request submissions, approval/rejection decisions, restock confirmations, usage records, and stock low/out alerts.
+- Low/out stock alerts are sent after direct usage and after approved requests deduct stock. Restock sends a confirmation with category/specification.
+- User accounts can store an optional private Telegram chat ID from the header menu. Approved/rejected requests may then also be sent directly to that chat.
+- In-app notifications are stored in Supabase `public.notifications`; account approvals and request decisions appear in the header bell and are marked read individually.

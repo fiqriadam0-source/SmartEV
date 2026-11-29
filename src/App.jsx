@@ -16,6 +16,7 @@ import MyRequestsPage from './pages/MyRequestsPage.jsx'
 import ApprovalsPage from './pages/ApprovalsPage.jsx'
 import UsersPage from './pages/UsersPage.jsx'
 import { THEMES } from './themes.js'
+import { supabase } from './lib/supabase.js'
 
 const PAGES = [
   { id: 'usage', label: 'PERMOHONAN BARANG', icon: '🧰', category: 'Permohonan & Kelulusan' },
@@ -52,6 +53,8 @@ function App() {
   const [isMenuOpen, setIsMenuOpen] = useState(false)
   const [themeId, setThemeId] = useState('corporate')
   const [authView, setAuthView] = useState('login')
+  const [notifications, setNotifications] = useState([])
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false)
   const menuRef = useRef(null)
 
   const materials = useRemoteData(fetchMaterials, [])
@@ -108,6 +111,28 @@ function App() {
 
   const activePage = visiblePages.find((page) => page.id === currentPage) ?? visiblePages[0]
 
+  useEffect(() => {
+    if (!session) return
+    let active = true
+    const loadNotifications = async () => {
+      const { data } = await supabase
+        .from('notifications')
+        .select('*')
+        .eq('is_read', false)
+        .order('created_at', { ascending: false })
+        .limit(20)
+      if (active) setNotifications(data || [])
+    }
+    loadNotifications()
+    const timer = window.setInterval(loadNotifications, 30000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [session])
+
+  const markNotificationRead = async (notificationId) => {
+    await supabase.from('notifications').update({ is_read: true }).eq('id', notificationId)
+    setNotifications((items) => items.filter((item) => item.id !== notificationId))
+  }
+
   if (authLoading) {
     return (
       <main className={`flex min-h-screen items-center justify-center ${activeTheme.shell}`}>
@@ -161,7 +186,31 @@ function App() {
             <span className="hidden text-sm font-medium text-slate-600 sm:inline">{activePage.label}</span>
           </div>
 
-          <div className="relative" ref={menuRef}>
+          <div className="relative flex items-center gap-2" ref={menuRef}>
+            <button
+              type="button"
+              onClick={() => setIsNotificationsOpen((open) => !open)}
+              className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-lg"
+              aria-label="Notifikasi"
+            >
+              🔔
+              {notifications.length > 0 && <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">{notifications.length}</span>}
+            </button>
+
+            {isNotificationsOpen && (
+              <div className="absolute right-12 top-12 z-[110] w-[calc(100vw-2rem)] max-w-80 rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl">
+                <p className="px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500">Notifikasi</p>
+                {notifications.length === 0 ? (
+                  <p className="px-3 py-4 text-sm text-slate-500">Tiada notifikasi baharu.</p>
+                ) : notifications.map((item) => (
+                  <button key={item.id} type="button" onClick={() => { markNotificationRead(item.id); if (item.link) setHash(item.link.replace('#', '')); setIsNotificationsOpen(false) }} className="w-full rounded-xl px-3 py-3 text-left hover:bg-slate-50">
+                    <p className="text-sm font-bold text-slate-900">{item.title}</p>
+                    <p className="mt-1 text-xs text-slate-600">{item.body}</p>
+                  </button>
+                ))}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => setIsMenuOpen((prev) => !prev)}

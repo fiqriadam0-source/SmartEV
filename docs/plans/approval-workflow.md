@@ -133,3 +133,9 @@ All admins can see the status of all requests in the `#approvals` page. This inc
 ## All-admin approval behavior
 
 In cases where all admins must approve a request (to be defined), the request will remain in `pending` status until all configured admin IDs have approved it. Once all approvals are received, the request will be processed as approved. If any admin rejects the request, it will be marked as rejected immediately.
+
+## Notification implementation status
+
+- Telegram group and private-chat notification paths are implemented in Apps Script.
+- In-app Supabase notifications are implemented for account approval and request decisions.
+- Migration and Apps Script deployment must be completed in Supabase and Google Apps Script before these features are live.

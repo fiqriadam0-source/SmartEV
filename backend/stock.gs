@@ -512,6 +512,15 @@ function doPost(e) {
       );
     }
 
+    // ==================== PENDAFTARAN PENGGUNA ====================
+    if (type === 'newUser') {
+      var newUserName = String(e.parameter.full_name || '').trim();
+      var newUserEmail = String(e.parameter.email || '').trim();
+      var newUserRole = String(e.parameter.role || 'staff').trim();
+      sendTelegramNewUser(newUserName, newUserEmail, newUserRole);
+      return ContentService.createTextOutput('New user notification sent');
+    }
+
     var action = String(e.parameter.action || '').trim();
     if (ACTION_ROLES_REQUESTS[action]) {
       if (authMode !== 'off' && !checkActionAllowed(action, caller)) {
@@ -529,12 +538,12 @@ function doPost(e) {
       if (action === 'approveRequest') {
         var approveId = String(e.parameter.request_id || '').trim();
         var approveReviewer = caller ? (caller.full_name || caller.email || 'Admin') : 'Admin';
-        return ContentService.createTextOutput(approveRequest(approveId, approveReviewer));
+        return ContentService.createTextOutput(approveRequest(approveId, approveReviewer, access_token));
       }
       if (action === 'rejectRequest') {
         var rejectId = String(e.parameter.request_id || '').trim();
         var rejectReviewer = caller ? (caller.full_name || caller.email || 'Admin') : 'Admin';
-        return ContentService.createTextOutput(rejectRequest(rejectId, rejectReviewer));
+        return ContentService.createTextOutput(rejectRequest(rejectId, rejectReviewer, access_token));
       }
     }
     
@@ -649,8 +658,9 @@ function doPost(e) {
       var targetRowIndex = exactMatchIndex !== -1 ? exactMatchIndex : blankMatchIndex;
       if (targetRowIndex !== -1) {
         var rowIndex = targetRowIndex;
-        var rowSpec = String(data[rowIndex][6] || "").trim();
-        var rowSize = String(data[rowIndex][5] || "").trim();
+        var rowSpec = String(data[rowIndex][6] || '').trim();
+        var rowSize = String(data[rowIndex][5] || '').trim();
+        var rowCategory = String(data[rowIndex][7] || '').trim();
         var stokAwalBaru = Number(data[rowIndex][1]) + kuantiti;
         var bakiBaru     = Number(data[rowIndex][3]) + kuantiti;
 
@@ -659,10 +669,10 @@ function doPost(e) {
 
         restockSheet.appendRow([new Date(), materialName, kuantiti, targetSize || rowSize, spesifikasi || rowSpec]);
         sendTelegramRestock(
-          materialName + (targetSize ? " (" + targetSize + ")" : ""),
+          materialName + (targetSize ? ' (' + targetSize + ')' : ''),
           kuantiti,
           spesifikasi || rowSpec,
-          category || rowCategory
+          rowCategory
         );
 
         return ContentService.createTextOutput("Restock Success");
@@ -910,6 +920,7 @@ function sendTelegramNewUser(nama, email, role) {
     Logger.log("Telegram new user error: " + err);
   }
 }
+
 // ======================
 // Dapatkan senarai material untuk autocomplete
 // ======================
@@ -1167,7 +1178,7 @@ function removeRequestTelegramButtons(requestId) {
   if (chatId && messageId) removeTelegramButtons(chatId, messageId);
 }
 
-function approveRequest(requestId, reviewer) {
+function approveRequest(requestId, reviewer, accessToken) {
   var lock = LockService.getDocumentLock();
   try {
     lock.waitLock(10000);
@@ -1235,13 +1246,36 @@ function approveRequest(requestId, reviewer) {
     }
     setRequestStatus(requestId, 'approved', reviewer);
     removeRequestTelegramButtons(requestId);
+
+    var approvedMessage = '✅ Permohonan ' + requestId + ' diluluskan. Barang telah direkodkan.';
+    for (var n = 0; n < rows.length; n++) {
+      createSupabaseNotification(accessToken, rows[n].applicant_user_id, 'request_approved', 'Permohonan diluluskan', 'Permohonan ' + requestId + ' telah diluluskan dan direkodkan.', '#myrequests');
+    }
+
+    for (var keyAlert in plannedByStockRow) {
+      if (!Object.prototype.hasOwnProperty.call(plannedByStockRow, keyAlert)) continue;
+      var alertPlan = plannedByStockRow[keyAlert];
+      var alertRow = stockData[alertPlan.found];
+      var alertBalance = Number(stockSheet.getRange(alertPlan.stockRow, 4).getValue()) || 0;
+      var alertMinimum = Number(alertRow[4]) || 0;
+      var alertMaterial = String(alertRow[0] || '').trim();
+      var alertSize = String(alertRow[5] || '').trim();
+      var alertSpec = String(alertRow[6] || '').trim();
+      var alertCategory = String(alertRow[7] || '').trim();
+      if (alertBalance <= 0) {
+        sendTelegramOutOfStock(alertMaterial + (alertSize ? ' (' + alertSize + ')' : ''), alertSpec, alertCategory);
+      } else if (alertBalance <= alertMinimum) {
+        sendTelegramAlert(alertMaterial + (alertSize ? ' (' + alertSize + ')' : ''), alertBalance, alertMinimum, alertSpec, alertCategory);
+      }
+    }
+
     return 'Permohonan ' + requestId + ' berjaya diluluskan dan direkodkan.';
   } finally {
     lock.releaseLock();
   }
 }
 
-function rejectRequest(requestId, reviewer) {
+function rejectRequest(requestId, reviewer, accessToken) {
   var lock = LockService.getDocumentLock();
   try {
     lock.waitLock(10000);
@@ -1255,9 +1289,44 @@ function rejectRequest(requestId, reviewer) {
     if (rows[0].status !== 'pending') return 'Error: Permohonan sudah diproses';
     setRequestStatus(requestId, 'rejected', reviewer);
     removeRequestTelegramButtons(requestId);
+    var rejectedMessage = '❌ Permohonan ' + requestId + ' telah ditolak.';
+    for (var n = 0; n < rows.length; n++) {
+      createSupabaseNotification(accessToken, rows[n].applicant_user_id, 'request_rejected', 'Permohonan ditolak', 'Permohonan ' + requestId + ' telah ditolak.', '#myrequests');
+    }
     return 'Permohonan ' + requestId + ' telah ditolak.';
   } finally {
     lock.releaseLock();
+  }
+}
+
+function createSupabaseNotification(accessToken, targetId, type, title, body, link) {
+  if (!accessToken || !targetId) return;
+  try {
+    var supaUrl = getScriptProp('SUPABASE_URL');
+    var supaKey = getScriptProp('SUPABASE_PUBLISHABLE_KEY');
+    if (!supaUrl || !supaKey) return;
+    var url = supaUrl.replace(/\/$/, '') + '/rest/v1/rpc/create_request_notification';
+    var response = UrlFetchApp.fetch(url, {
+      method: 'post',
+      muteHttpExceptions: true,
+      headers: {
+        'apikey': supaKey,
+        'Authorization': 'Bearer ' + accessToken,
+        'Content-Type': 'application/json'
+      },
+      payload: JSON.stringify({
+        target: targetId,
+        notification_type: type,
+        notification_title: title,
+        notification_body: body,
+        notification_link: link || '#myrequests'
+      })
+    });
+    if (response.getResponseCode() >= 400) {
+      console.log('createSupabaseNotification error: ' + response.getContentText());
+    }
+  } catch (err) {
+    console.log('createSupabaseNotification exception: ' + err.message);
   }
 }
 
