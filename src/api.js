@@ -14,29 +14,11 @@ function getApiUrl() {
 }
 
 // GET ?action=...; returns parsed JSON, or the raw text if the response is not JSON.
+// Read actions use POST with an access token; GET must not expose inventory data.
 export async function apiGet(action, params = {}) {
-  const url = new URL(getApiUrl())
-  url.searchParams.set('action', action)
-  for (const [key, value] of Object.entries(params)) {
-    if (value) url.searchParams.set(key, value)
-  }
-
-  const response = await fetch(url)
-  const text = await response.text()
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}: ${text.slice(0, 200) || 'Permintaan gagal'}`)
-  }
-
-  const trimmedText = text.trim()
-  if (/^<!doctype html>|^<html/i.test(trimmedText)) {
-    throw new Error('Backend Apps Script tidak mengembalikan JSON. Semak tindakan Apps Script telah di-deploy atau deployment masih lama.')
-  }
-
-  try {
-    return JSON.parse(trimmedText)
-  } catch {
-    return trimmedText
-  }
+  const fields = { action, ...params }
+  const response = await apiPostJson(fields)
+  return response
 }
 
 // POST as form data (read by e.parameter in doPost); returns the plain-text reply.

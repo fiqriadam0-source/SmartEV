@@ -87,6 +87,7 @@ function splitMaterialLabel(label) {
 // ======= AUTH helpers (Supabase) =======
 var ACTION_ROLES = {
   getMaterials: 'staff', getSizesByMaterial: 'staff', getBalanceByMaterial: 'staff',
+  getCategories: 'staff', getMaterialsByCategory: 'staff', getSpecsByMaterial: 'staff',
   getStock: 'storekeeper', getUsageHistory: 'storekeeper', usage: 'staff', addItem: 'admin',
   restock: 'admin', telegram: 'admin',
   createUsageRequest: 'staff', getMyRequests: 'staff', getPendingRequests: 'admin',
@@ -175,6 +176,27 @@ function checkActionAllowed(action, caller) {
 // doGet
 // ======================
 function doGet(e) {
+  var authMode = getScriptProp('AUTH_MODE') || 'off';
+  if (authMode === 'enforce' || authMode === 'log') {
+    var accessToken = (e.parameter && e.parameter.access_token) || '';
+    var caller = getCaller(accessToken);
+    var action = String((e.parameter && e.parameter.action) || '').trim();
+
+    if (!caller) {
+      if (authMode === 'enforce') {
+        return ContentService.createTextOutput('Error: AUTH_REQUIRED').setMimeType(ContentService.MimeType.TEXT);
+      }
+    } else if (!checkActionAllowed(action, caller)) {
+      if (authMode === 'enforce') {
+        return ContentService.createTextOutput('Error: FORBIDDEN').setMimeType(ContentService.MimeType.TEXT);
+      }
+    }
+  }
+
+  return handleGet(e);
+}
+
+function handleGet(e) {
   if (e.parameter.action === "getMaterials") {
     const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Stock");
     const data = sheet.getDataRange().getValues();
@@ -522,9 +544,19 @@ function doPost(e) {
     }
 
     var action = String(e.parameter.action || '').trim();
+    if (ACTION_ROLES[action] && action !== 'usage' && action !== 'restock' && action !== 'telegram' && action !== 'addItem') {
+      if (authMode !== 'off' && !checkActionAllowed(action, caller)) {
+        return ContentService.createTextOutput('Error: FORBIDDEN').setMimeType(ContentService.MimeType.TEXT);
+      }
+      if (ACTION_ROLES_REQUESTS[action]) {
+        // Request-specific handlers are dispatched below.
+      } else {
+        return handleGet(e);
+      }
+    }
     if (ACTION_ROLES_REQUESTS[action]) {
       if (authMode !== 'off' && !checkActionAllowed(action, caller)) {
-        return ContentService.createTextOutput('Error: FORBIDDEN');
+        return ContentService.createTextOutput('Error: FORBIDDEN').setMimeType(ContentService.MimeType.TEXT);
       }
       if (action === 'createUsageRequest') {
         return ContentService.createTextOutput(createUsageRequest(e, caller));
